@@ -1,257 +1,199 @@
-import streamlit as st
-import pickle
+"""Streamlit front end. No visitor inputs are written to disk."""
+import json
+from pathlib import Path
+
+import altair as alt
+import joblib
 import pandas as pd
-from fpdf import FPDF
-import datetime
-import os
+import streamlit as st
 
-# ------------------ Page Setup ------------------
-st.set_page_config(page_title="Health Prediction Portal", layout="wide", page_icon="💖")
+from profiles import FIELDS, NAMES
+from report import band, explain, make_pdf
 
-st.sidebar.markdown("<h2 style='color:#ff4b4b;'>Health Prediction Portal</h2>", unsafe_allow_html=True)
-st.sidebar.markdown("---")
-menu = ["🏠 Home"]
-choice = st.sidebar.radio("📍 Navigate:", menu)
+st.set_page_config(page_title="Health Risk Analyzer", page_icon="🩺", layout="wide")
+ROOT = Path(__file__).resolve().parent / "models"
+REPO = "https://github.com/ramanayakarwa/Health-Risk-Analyzer-"
+PAGES = ["🏠 Home", "❤️ Heart Disease Prediction", "🩸 Diabetes Prediction", "🧠 Stroke Prediction",
+         "📊 Model Performance Dashboard", "📈 Feature Importance and ROC Curves",
+         "📄 Download PDF Report", "ℹ️ About Project"]
+RESULTS = st.session_state.setdefault("results", {})
+SAVED = st.session_state.setdefault("examples", {})
+METRICS = {"accuracy": "Accuracy", "balanced_accuracy": "Balanced accuracy", "precision": "Precision",
+           "recall": "Recall", "f1": "F1", "roc_auc": "ROC AUC", "average_precision": "Average precision"}
 
-# ------------------ Load Models ------------------
-heart_rf, heart_features = pickle.load(open("models/heart_rf_model.pkl", "rb"))
-diabetes_rf, diabetes_features = pickle.load(open("models/diabetes_rf_model.pkl", "rb"))
-stroke_rf, stroke_features = pickle.load(open("models/stroke_rf_model.pkl", "rb"))
 
-# ------------------ Helper Functions ------------------
-def risk_category(prob):
-    if prob < 0.3:
-        return "Low"
-    elif prob < 0.7:
-        return "Moderate"
-    else:
-        return "High"
+def summary(key):
+    return json.loads((ROOT / f"{key}_summary.json").read_text(encoding="utf8"))
 
-risk_advice = {
-    "Heart Disease": {
-        "Low": "Maintain a healthy lifestyle and regular checkups.",
-        "Moderate": "Monitor diet, exercise regularly, and consult a doctor.",
-        "High": "Consult a cardiologist immediately and follow medical advice."
-    },
-    "Diabetes": {
-        "Low": "Continue healthy eating habits and regular exercise.",
-        "Moderate": "Monitor blood sugar levels and consult a doctor if needed.",
-        "High": "Seek medical advice promptly and follow a treatment plan."
-    },
-    "Stroke": {
-        "Low": "Maintain a healthy lifestyle and regular health checkups.",
-        "Moderate": "Monitor blood pressure and cholesterol; consult your doctor.",
-        "High": "Immediate medical attention recommended; follow preventive measures."
-    }
-}
 
-def predict_disease(model, user_input, all_features):
-    df = pd.DataFrame([user_input])
-    for f in all_features:
-        if f not in df.columns:
-            df[f] = 0
-    df = df[all_features]
-    df = df.apply(pd.to_numeric, errors='coerce').fillna(0)
-    prob = float(model.predict_proba(df)[0][1])
-    category = risk_category(prob)
-    return prob, category
+@st.cache_resource
+def load_model(key, modified):
+    return joblib.load(ROOT / f"{key}_rf_model.pkl")
 
-# ------------------ Enhanced Validation ------------------
-def validate_inputs(user_input):
-    if not user_input or all(v == "" or v is None for v in user_input.values()):
-        return "no_data"
 
-    if any(v == "" or v is None for v in user_input.values()):
-        return "empty"
+def navigate(page):
+    st.session_state.page = page
 
-    numeric_values = []
-    non_numeric_values = []
-    for v in user_input.values():
-        try:
-            numeric_values.append(float(v))
-        except:
-            non_numeric_values.append(v)
 
-    if len(numeric_values) > 0 and all(v == 0 for v in numeric_values):
-        return "all_zero"
+def clear(key):
+    RESULTS.pop(key, None)
+    SAVED.pop(key, None)
+    for col in FIELDS[key]:
+        st.session_state.pop(f"{key}_{col}", None)
 
-    default_values = ["no", "unknown", "none", "select", "n/a", "none_selected"]
-    if non_numeric_values and all(str(v).strip().lower() in default_values for v in non_numeric_values):
-        return "default_categorical"
 
-    return "ok"
+def home():
+    st.title("Health Risk Analyzer")
+    st.write("Try a fictional case, inspect the model’s errors and export a summary of your examples.")
+    for i, (column, key) in enumerate(zip(st.columns(3), NAMES), 1):
+        with column.container(border=True):
+            st.subheader(PAGES[i].split()[0] + " " + NAMES[key])
+            st.write({"heart": "Explore exercise, ECG and blood test features.",
+                      "diabetes": "Explore the relationship between lab values and the model score.",
+                      "stroke": "Explore medical history and lifestyle features."}[key])
+            st.caption(f"{len(FIELDS[key])} inputs · {summary(key)['test_size']:,} test cases")
+            st.button("Try example", key="try_"+key, on_click=navigate, args=(PAGES[i],), width="stretch")
+    with st.container(border=True):
+        st.subheader("Why look beyond accuracy?")
+        m = summary("stroke")
+        (tn, fp), (fn, tp) = m["confusion"]
+        st.write(f"The stroke model identified {tp} of {tp+fn} positive test cases. It also flagged {fp} of "
+                 f"{tn+fp} negative cases. Use the dashboard to compare these trade-offs across models.")
+        st.button("Compare models", on_click=navigate, args=(PAGES[4],), type="primary")
 
-if "results" not in st.session_state:
-    st.session_state["results"] = {
-        "Heart Disease": (None, None),
-        "Diabetes": (None, None),
-        "Stroke": (None, None)
-    }
 
-# ================================================================
-# 🏠 HOME PAGE
-# ================================================================
-if choice == "🏠 Home":
-    st.markdown("<h1 style='text-align:center; color:#ff4b4b;'>Health Risk Analyzer</h1>", unsafe_allow_html=True)
-    st.markdown("""
-    <div style='text-align:center; font-size:18px;'>
-    Welcome to the <b>Health Prediction Portal</b> — an AI-powered tool that predicts your risks for 
-    <b>Heart Disease</b>, <b>Diabetes</b>, and <b>Stroke</b> using advanced machine learning models.  
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.image("https://cdn-icons-png.flaticon.com/512/2966/2966487.png", width=250)
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    if st.button("🚀 Start Prediction"):
-        st.session_state["show_tabs"] = True
-        st.toast("Scroll down to start your health prediction!", icon="💡")
-
-    if st.session_state.get("show_tabs", False):
-        st.markdown("---")
-        st.markdown("<h3 style='color:#1f77b4;'>🩺 Begin Your Prediction Below</h3>", unsafe_allow_html=True)
-
-        # Create Tabs
-        tab1, tab2, tab3 = st.tabs(["Heart Disease", "Diabetes", "Stroke"])
-
-        # ❤️ HEART DISEASE TAB
-        with tab1:
-            st.subheader("Heart Disease Prediction")
-            heart_input_features = [col for col in heart_features if col not in ["Gender_M"]]
-            user_input = {}
-            for col in heart_input_features:
-                user_input[col] = st.number_input(col.replace("_", " ").title(), min_value=0.0, key=f"heart_{col}")
-
-            if st.button("Predict Heart Disease"):
-                status = validate_inputs(user_input)
-                if status == "no_data":
-                    st.warning("⚠️ No patient data entered, so no prediction.")
-                elif status == "empty":
-                    st.warning("⚠️ Please fill all fields before prediction.")
-                elif status == "all_zero":
-                    st.warning("⚠️ Please enter at least one non-zero value.")
-                elif status == "default_categorical":
-                    st.warning("⚠️ Please select meaningful options instead of defaults.")
+def prediction(key):
+    st.title(NAMES[key] + " prediction")
+    st.caption("Edit the fictional example. Values and codes use this model’s dataset scale.")
+    left, right = st.columns([2, 1])
+    with left.container(border=True):
+        values = {}
+        cols = st.columns(2)
+        for i, (name, (label, default, limits)) in enumerate(FIELDS[key].items()):
+            default = SAVED.get(key, {}).get(name, default)
+            widget = f"{key}_{name}"
+            with cols[i % 2]:
+                if isinstance(limits, dict):
+                    options = list(limits)
+                    values[name] = st.selectbox(label, options, index=options.index(default),
+                                                format_func=limits.get, key=widget)
                 else:
-                    heart_prob, heart_category = predict_disease(heart_rf, user_input, heart_features)
-                    st.session_state["results"]["Heart Disease"] = (heart_prob, heart_category)
-                    color = 'red' if heart_category == "High" else 'orange' if heart_category == "Moderate" else 'green'
-                    st.markdown(f"<h3 style='color:{color};'>Risk: {heart_prob*100:.2f}% ({heart_category})</h3>", unsafe_allow_html=True)
-                    st.info(risk_advice["Heart Disease"][heart_category])
+                    step = 1 if isinstance(default, int) else 0.01
+                    values[name] = st.number_input(label, *limits, value=default, step=step, key=widget)
+        a, b = st.columns(2)
+        submit = a.button("Run prediction", type="primary", width="stretch")
+        b.button("Reset example", on_click=clear, args=(key,), width="stretch")
+    if values != SAVED.get(key):
+        RESULTS.pop(key, None)
+    SAVED[key] = values
+    if submit:
+        model = load_model(key, (ROOT / f"{key}_rf_model.pkl").stat().st_mtime_ns)
+        RESULTS[key] = float(model.predict_proba(pd.DataFrame([values]))[0, 1])
+    with right.container(border=True):
+        st.subheader("Model output")
+        if key in RESULTS:
+            score = RESULTS[key]
+            st.metric("Class 1 score", f"{score:.2%}")
+            st.progress(score)
+            color = {"Low": "green", "Moderate": "orange", "High": "red"}[band(score)]
+            st.badge(band(score) + " score", color=color)
+            st.write(explain(score))
+            st.button("View report", on_click=navigate, args=(PAGES[6],))
+        else:
+            st.write("Run the model to see the score for these inputs.")
+        with st.expander("General health tips"):
+            st.markdown("Explore [physical activity](https://www.who.int/news-room/fact-sheets/detail/physical-activity) "
+                        "and [varied meals](https://www.who.int/news-room/fact-sheets/detail/healthy-diet) "
+                        "in the WHO guides. These resources are independent of the model score.")
+        st.caption("Low < 30% · Moderate 30% to < 70% · High ≥ 70%. These are display bands, not clinical criteria.")
+        st.caption("The score is the forest’s average class 1 output. It is not a personal probability of illness.")
 
-        # 🩸 DIABETES TAB
-        with tab2:
-            st.subheader("Diabetes Prediction")
-            gender_col = next((col for col in diabetes_features if col.lower().startswith("gender_")), None)
-            diabetes_input_features = [col for col in diabetes_features if not col.lower().startswith("gender_")]
-            user_input = {}
 
-            if gender_col:
-                gender_option = st.selectbox("Gender", ["Select", "Male", "Female"], key="diabetes_gender")
-                if gender_option == "Select":
-                    user_input[gender_col] = "select"
-                else:
-                    user_input[gender_col] = 1 if gender_option == "Male" else 0
+def choose():
+    return st.selectbox("Explore model", list(NAMES), format_func=NAMES.get)
 
-            for col in diabetes_input_features:
-                user_input[col] = st.number_input(col.replace("_", " ").title(), min_value=0.0, key=f"diabetes_{col}")
 
-            if st.button("Predict Diabetes"):
-                status = validate_inputs(user_input)
-                if status == "no_data":
-                    st.warning("⚠️ No patient data entered, so no prediction.")
-                elif status == "empty":
-                    st.warning("⚠️ Please fill all fields before prediction.")
-                elif status == "all_zero":
-                    st.warning("⚠️ Please enter at least one non-zero value.")
-                elif status == "default_categorical":
-                    st.warning("⚠️ Please select meaningful options instead of defaults.")
-                else:
-                    diabetes_prob, diabetes_category = predict_disease(diabetes_rf, user_input, diabetes_features)
-                    st.session_state["results"]["Diabetes"] = (diabetes_prob, diabetes_category)
-                    color = 'red' if diabetes_category == "High" else 'orange' if diabetes_category == "Moderate" else 'green'
-                    st.markdown(f"<h3 style='color:{color};'>Risk: {diabetes_prob*100:.2f}% ({diabetes_category})</h3>", unsafe_allow_html=True)
-                    st.info(risk_advice["Diabetes"][diabetes_category])
+def dashboard():
+    st.title("Model performance")
+    st.write("Each model was evaluated on a separate, untouched 20% test split. The datasets have different class distributions.")
+    data = {k: summary(k) for k in NAMES}
+    table = pd.DataFrame({NAMES[k]: {label: f"{m[field]:.2%}" for field, label in METRICS.items()}
+                          for k, m in data.items()})
+    st.table(table)
+    key = choose()
+    m = data[key]
+    a, b, c = st.columns(3)
+    a.metric("Training rows", m["train_size"])
+    b.metric("Test rows", m["test_size"])
+    c.metric("Positive test cases", m["positives"])
+    st.subheader("Confusion matrix")
+    st.table(pd.DataFrame(m["confusion"], index=["Actual negative", "Actual positive"],
+                          columns=["Predicted negative", "Predicted positive"]))
+    st.caption("Scores above 50% predict class 1. Recall measures how many positive cases were found. "
+               "Precision measures how often positive predictions were correct.")
+    st.button("Explore charts", on_click=navigate, args=(PAGES[5],))
 
-        # 🧠 STROKE TAB (Correctly Placed and Indented)
-        with tab3:
-            st.subheader("Stroke Prediction")
-            user_input = {}
 
-            # Basic numeric inputs
-            user_input["age"] = st.number_input("Age", min_value=0.0, max_value=120.0, step=1.0)
-            user_input["avg_glucose_level"] = st.number_input("Average Glucose Level", min_value=0.0, step=0.1)
-            user_input["bmi"] = st.number_input("BMI (Body Mass Index)", min_value=0.0, step=0.1)
-            user_input["hypertension"] = st.number_input("Hypertension (0 = No, 1 = Yes)", min_value=0, max_value=1, step=1)
-            user_input["heart_disease"] = st.number_input("Heart Disease (0 = No, 1 = Yes)", min_value=0, max_value=1, step=1)
+def charts():
+    st.title("Feature importance and ROC curves")
+    key = choose()
+    df = pd.read_csv(ROOT / f"{key}_feature_importance.csv")
+    df["Feature"] = df.Feature.map(lambda x: FIELDS[key][x][0])
+    bars = alt.Chart(df).mark_bar(color="#00776B").encode(
+        x=alt.X("Importance:Q", title="Mean decrease in ROC AUC"), y=alt.Y("Feature:N", sort="-x", title=None),
+        tooltip=["Feature", alt.Tooltip("Importance", format=".4f"), alt.Tooltip("Std", format=".4f")])
+    st.altair_chart(bars.properties(height=345), width="stretch")
+    st.caption("Each feature was shuffled five times on the test set. Negative values indicate that shuffling improved "
+               "the measured score. Importance describes the model, not causation.")
+    st.subheader("ROC comparison")
+    rows = []
+    for k in NAMES:
+        m = summary(k)
+        for i, (x, y) in enumerate(zip(m["fpr"], m["tpr"])):
+            rows.append(dict(x=x, y=y, point=i, model=f"{NAMES[k]} ({m['roc_auc']:.3f})"))
+    base = alt.Chart(pd.DataFrame(rows)).mark_line(strokeWidth=3).encode(
+        x=alt.X("x:Q", title="False positive rate"), y=alt.Y("y:Q", title="True positive rate"),
+        order="point:Q", color=alt.Color("model:N", title="Model (AUC)", legend=alt.Legend(orient="bottom", columns=1)))
+    line = alt.Chart(pd.DataFrame({"x": [0, 1]})).mark_line(strokeDash=[5, 5], color="gray").encode(x="x:Q", y="x:Q")
+    st.altair_chart((line + base).properties(height=330), width="stretch")
+    st.caption("Each curve shows the effect of changing the threshold. The dashed diagonal represents chance ranking.")
 
-            # One-hot mappings
-            gender = st.selectbox("Gender", ["Select", "Male", "Female"])
-            for val in ["Male"]:
-                user_input[f"gender_{val}"] = 1 if gender == val else 0
 
-            ever_married = st.selectbox("Ever Married", ["Select", "Yes", "No"])
-            for val in ["Yes"]:
-                user_input[f"ever_married_{val}"] = 1 if ever_married == val else 0
+def reports():
+    st.title("Download PDF report")
+    if not RESULTS:
+        st.info("Run at least one prediction. Only results from this session will appear here.")
+        st.button("Choose a model", on_click=navigate, args=(PAGES[0],))
+        return
+    for key, score in RESULTS.items():
+        st.write(f"**{NAMES[key]}** · {score:.2%} · {band(score)} score")
+    st.download_button("Download PDF", make_pdf(RESULTS), "Health_Report.pdf", "application/pdf", type="primary")
+    st.caption("The report includes scores and interpretation notes, without the original inputs.")
+    if st.button("Clear all examples"):
+        for key in NAMES:
+            clear(key)
+        st.rerun()
 
-            work_type = st.selectbox("Work Type", ["Select", "Private", "Self-employed", "Govt_job", "Children", "Never_worked"])
-            for val in ["Private", "Self-employed", "Govt_job", "Children", "Never_worked"]:
-                user_input[f"work_type_{val}"] = 1 if work_type == val else 0
 
-            residence = st.selectbox("Residence Type", ["Select", "Urban", "Rural"])
-            for val in ["Urban"]:
-                user_input[f"Residence_type_{val}"] = 1 if residence == val else 0
+def about():
+    st.title("About the project")
+    st.write("A third-year Computer and Communication Engineering mini-project at K. J. Somaiya College of Engineering.")
+    st.write("**Project team** · Kavyanjali Kadam and Ramanaya Karwa")
+    st.subheader("How the models were built")
+    st.write("Three random forests learn from the Cleveland heart, diabetes and stroke datasets. "
+             "We reserve a stratified test set before fitting preprocessing and use SMOTENC inside "
+             "three-fold cross-validation. GridSearchCV selects the model by average precision.")
+    st.write("The datasets describe recorded labels, without a shared future time horizon. "
+             "External validation and calibration would be needed to assess generalization.")
+    st.link_button("Open GitHub repository", REPO)
 
-            smoking = st.selectbox("Smoking Status", ["Select", "formerly smoked", "never smoked", "smokes", "Unknown"])
-            for val in ["formerly smoked", "never smoked", "smokes", "Unknown"]:
-                user_input[f"smoking_status_{val}"] = 1 if smoking == val else 0
 
-            if st.button("Predict Stroke"):
-                status = validate_inputs(user_input)
-                if status == "no_data":
-                    st.warning("⚠️ No patient data entered, so no prediction.")
-                elif status == "empty":
-                    st.warning("⚠️ Please fill all fields before prediction.")
-                elif status == "all_zero":
-                    st.warning("⚠️ Please enter at least one non-zero value.")
-                elif status == "default_categorical":
-                    st.warning("⚠️ Please select meaningful options instead of defaults.")
-                else:
-                    stroke_prob, stroke_category = predict_disease(stroke_rf, user_input, stroke_features)
-                    st.session_state["results"]["Stroke"] = (stroke_prob, stroke_category)
-                    color = 'red' if stroke_category == "High" else 'orange' if stroke_category == "Moderate" else 'green'
-                    st.markdown(f"<h3 style='color:{color};'>Risk: {stroke_prob*100:.2f}% ({stroke_category})</h3>", unsafe_allow_html=True)
-                    st.info(risk_advice["Stroke"][stroke_category])
-
-# ================================================================
-#  PDF DOWNLOAD BUTTON
-# ================================================================
-def generate_pdf(results):
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font('Helvetica', 'B', 16)
-    pdf.cell(0, 10, "Health Prediction Report", ln=True, align="C")
-    pdf.ln(10)
-    pdf.set_font('Helvetica', '', 12)
-    for disease, (prob, category) in results.items():
-        if prob is not None:
-            pdf.multi_cell(0, 8,
-                           f"{disease}:\n"
-                           f"  - Risk Probability: {prob*100:.2f}%\n"
-                           f"  - Risk Category: {category}\n"
-                           f"  - Advice: {risk_advice[disease][category]}\n")
-            pdf.ln(3)
-    pdf.set_font('Helvetica', 'I', 10)
-    pdf.multi_cell(0, 6, "Disclaimer: This report is for informational purposes only.", align="L")
-    pdf_file = "Health_Report.pdf"
-    pdf.output(pdf_file)
-    return pdf_file
-
-if st.button(" Download Health Report"):
-    results = st.session_state["results"]
-    if any(v[0] is not None for v in results.values()):
-        pdf_file = generate_pdf(results)
-        with open(pdf_file, "rb") as f:
-            st.download_button("⬇️ Download PDF", data=f, file_name="Health_Report.pdf", mime="application/pdf")
-    else:
-        st.warning("⚠️ Please make at least one prediction before downloading the report.")
+st.sidebar.title("Health Risk Analyzer")
+page = st.sidebar.radio("Navigation", PAGES, key="page")
+status = st.sidebar.empty()
+st.info("Educational demo • Use fictional inputs only. These models are not clinically validated and cannot diagnose illness.")
+if page in PAGES[1:4]:
+    prediction(list(NAMES)[PAGES.index(page)-1])
+else:
+    {PAGES[0]: home, PAGES[4]: dashboard, PAGES[5]: charts, PAGES[6]: reports, PAGES[7]: about}[page]()
+status.caption(f"{len(RESULTS)} of 3 examples scored · Session only")

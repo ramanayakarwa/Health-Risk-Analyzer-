@@ -1,10 +1,65 @@
 {
-    "model": "Heart",
-    "accuracy": 0.84375,
-    "timestamp": "2025-10-29 10:31:18",
-    "best_params": {
-        "max_depth": null,
-        "min_samples_split": 5,
-        "n_estimators": 200
-    }
+  "test_size": 60,
+  "positives": 28,
+  "accuracy": 0.8666666666666667,
+  "balanced_accuracy": 0.859375,
+  "precision": 0.9545454545454546,
+  "recall": 0.75,
+  "f1": 0.84,
+  "roc_auc": 0.9776785714285714,
+  "average_precision": 0.977855307222441,
+  "confusion": [
+    [
+      31,
+      1
+    ],
+    [
+      7,
+      21
+    ]
+  ],
+  "fpr": [
+    0.0,
+    0.0,
+    0.0,
+    0.03125,
+    0.03125,
+    0.15625,
+    0.15625,
+    0.3125,
+    0.3125,
+    1.0
+  ],
+  "tpr": [
+    0.0,
+    0.03571428571428571,
+    0.75,
+    0.75,
+    0.9285714285714286,
+    0.9285714285714286,
+    0.9642857142857143,
+    0.9642857142857143,
+    1.0,
+    1.0
+  ],
+  "train_size": 237,
+  "params": {
+    "forest__max_depth": 5,
+    "forest__min_samples_leaf": 2
+  },
+  "features": [
+    "age",
+    "sex",
+    "cp",
+    "trestbps",
+    "chol",
+    "fbs",
+    "restecg",
+    "thalach",
+    "exang",
+    "oldpeak",
+    "slope",
+    "ca",
+    "thal"
+  ]
 }
